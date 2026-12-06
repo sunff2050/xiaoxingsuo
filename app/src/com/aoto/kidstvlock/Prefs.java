@@ -16,10 +16,10 @@ public class Prefs {
     public static final String SYMBOL_LEFT = "5";
     public static final String SYMBOL_RIGHT = "6";
 
-    /** 默认孩子密码：返回 → 返回 → 方向上 → 方向下 */
-    public static final String DEFAULT_CHILD_PWD = "1" + "1" + "3" + "4";
-    /** 默认家长密码：菜单 × 6 */
-    public static final String DEFAULT_PARENT_PWD = "222222";
+    /** 默认孩子密码：方向上 → 方向下 → 菜单 → 菜单 */
+    public static final String DEFAULT_CHILD_PWD = "3422";
+    /** 默认家长密码：方向上 → 方向上 → 方向下 → 方向下 → 返回 → 返回 */
+    public static final String DEFAULT_PARENT_PWD = "334411";
 
     public static final int CHILD_LEN = 4;
     public static final int PARENT_LEN = 6;
@@ -40,11 +40,11 @@ public class Prefs {
 
     private void migrateToVersion2() {
         int ver = sp.getInt("ver", 0);
-        if (ver < 3) {
-            // 第 3 版：按键改成 6 键（返回/菜单/上/下/左/右），直接回到新的默认密码
+        if (ver < 4) {
+            // 第 4 版：默认密码换新（孩子 上下菜菜 / 家长 上上下下返返），老用户一并回到新默认值
             sp.edit().putString("child_pwd", DEFAULT_CHILD_PWD)
                      .putString("parent_pwd", DEFAULT_PARENT_PWD)
-                     .putInt("ver", 3).apply();
+                     .putInt("ver", 4).apply();
         }
     }
 
@@ -109,6 +109,43 @@ public class Prefs {
             return true;
         }
         sp.edit().putInt("fail_count", cnt).apply();
+        return false;
+    }
+
+    // ---- 家长密码输错与封禁（与锁屏计数分开算，规则同样是 5 次锁 5 分钟） ----
+    public int parentFailCount() { return sp.getInt("parent_fail_count", 0); }
+
+    public long parentBlockUntil() {
+        long v = sp.getLong("parent_block_until", 0L);
+        if (v > 0L && v - TimeSync.now() > 3600L * 1000L) {
+            clearParentFails();
+            return 0L;
+        }
+        return v;
+    }
+
+    public void clearParentFails() {
+        sp.edit().putInt("parent_fail_count", 0)
+          .putLong("parent_fail_window_start", 0L)
+          .putLong("parent_block_until", 0L).apply();
+    }
+
+    /** 记一次家长密码输错；返回 true 表示本次触发了 5 分钟封禁 */
+    public boolean registerParentFail(long now) {
+        long win = sp.getLong("parent_fail_window_start", 0L);
+        int cnt = sp.getInt("parent_fail_count", 0);
+        if (win == 0L || now - win > 5L * 60L * 1000L) {
+            sp.edit().putInt("parent_fail_count", 1).putLong("parent_fail_window_start", now).apply();
+            return false;
+        }
+        cnt++;
+        if (cnt >= 5) {
+            sp.edit().putInt("parent_fail_count", 0)
+              .putLong("parent_fail_window_start", 0L)
+              .putLong("parent_block_until", now + 5L * 60L * 1000L).apply();
+            return true;
+        }
+        sp.edit().putInt("parent_fail_count", cnt).apply();
         return false;
     }
 
