@@ -1,0 +1,14 @@
+# 构建产物
+_交付文件/
+*.apk
+*.zip
+stage_*/
+build/
+out/
+
+# 本地环境
+*.log
+*.tmp
+.idea/
+.gradle/
+local.properties
