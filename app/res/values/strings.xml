@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lock_guard_desc">小星锁守门服务：拦住语音搜索、语音助手或其它应用绕过锁屏</string>
+</resources>

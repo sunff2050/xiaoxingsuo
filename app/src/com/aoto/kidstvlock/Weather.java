@@ -29,8 +29,14 @@ public class Weather {
     private static final String CITY = "南京";
     private static final String OPEN_METEO =
             "https://api.open-meteo.com/v1/forecast?latitude=32.06&longitude=118.80"
-                    + "&current=temperature_2m,weather_code&timezone=Asia%2FShanghai";
+                    + "&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m"
+                    + "&daily=temperature_2m_max,temperature_2m_min&forecast_days=1"
+                    + "&timezone=Asia%2FShanghai";
     private static final String WTTR = "https://wttr.in/Nanjing?format=%c+%t&lang=zh-cn";
+    /** 空气质量（open-meteo 的独立域名，同样免费、无需密钥） */
+    private static final String AIR_QUALITY =
+            "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=32.06&longitude=118.80"
+                    + "&current=pm2_5&timezone=Asia%2FShanghai";
 
     /** 渲染天气卡片需要的东西 */
     public static class Result {
@@ -74,6 +80,8 @@ public class Weather {
                         Log.w(TAG, "wttr 失败: " + e.getClass().getSimpleName());
                     }
                 }
+                // 空气质量单独一个接口，取不到不影响其余字段
+                if (r != null && r.ok && (r.air == null || r.air.length() == 0)) fillAir(r);
                 final Result result = r;
                 if (result != null && result.ok && prefs != null) {
                     prefs.setWeather(result.city + " " + result.tem + "°C " + result.wea
@@ -160,10 +168,61 @@ public class Weather {
             int code = cur.optInt("weather_code");
             r.wea = codeToChinese(code);
             r.icon = codeToIcon(code);
+
+            // 当天最高 / 最低
+            JSONObject daily = o.optJSONObject("daily");
+            if (daily != null) {
+                org.json.JSONArray hi = daily.optJSONArray("temperature_2m_max");
+                org.json.JSONArray lo = daily.optJSONArray("temperature_2m_min");
+                if (hi != null && hi.length() > 0)
+                    r.high = String.valueOf((int) Math.round(hi.optDouble(0)));
+                if (lo != null && lo.length() > 0)
+                    r.low = String.valueOf((int) Math.round(lo.optDouble(0)));
+            }
+
+            // 风向 + 风力（km/h 转蒲福风级）
+            int deg = cur.optInt("wind_direction_10m", -1);
+            double kmh = cur.optDouble("wind_speed_10m", -1);
+            if (deg >= 0 && kmh >= 0) r.win = windDir(deg) + " " + windLevel(kmh) + "级";
             return r;
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** 空气质量：PM2.5 分档，取不到就留空 */
+    private static void fillAir(Result r) {
+        try {
+            JSONObject o = new JSONObject(get(AIR_QUALITY, 6000));
+            JSONObject cur = o.optJSONObject("current");
+            if (cur == null) return;
+            double pm = cur.optDouble("pm2_5", -1);
+            if (pm < 0) return;
+            r.air = pm25Level(pm);
+        } catch (Exception e) {
+            Log.w(TAG, "空气质量失败: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private static String windDir(int deg) {
+        String[] dirs = {"北风", "东北风", "东风", "东南风", "南风", "西南风", "西风", "西北风"};
+        int idx = (int) Math.round(((deg % 360) / 45.0)) % 8;
+        return dirs[idx];
+    }
+
+    private static int windLevel(double kmh) {
+        double[] up = {1, 6, 12, 20, 29, 39, 50, 62, 75, 89, 103, 118};
+        for (int i = 0; i < up.length; i++) if (kmh < up[i]) return i;
+        return 12;
+    }
+
+    private static String pm25Level(double pm) {
+        if (pm <= 35) return "优";
+        if (pm <= 75) return "良";
+        if (pm <= 115) return "轻度污染";
+        if (pm <= 150) return "中度污染";
+        if (pm <= 250) return "重度污染";
+        return "严重污染";
     }
 
     private static Result parseWttr(String body) {
