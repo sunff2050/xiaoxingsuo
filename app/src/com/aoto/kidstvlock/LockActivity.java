@@ -33,7 +33,7 @@ import java.util.Locale;
 import java.util.Random;
 
 /**
- * 小星锁 v0.6（深蓝夜间版）
+ * 小星锁 v0.7（深蓝夜间版）
  *
  * 布局：顶部一行 = 大时分秒 + 星期/阳历/农历 + 放大的天气卡
  *       中间诗词卡（题目·作者居中在上，诗句居中在下）
@@ -42,7 +42,7 @@ import java.util.Random;
  *
  * 输入逻辑（所有地方完全一致）：
  *   ↑ ↓ ← → / 返回 / 菜单 六个键输入；中间确认键 = 清空；输满位数自动进入下一步/自动验证。
- *   家长模式里短按返回是数字“返”，长按返回 3 秒退出家长模式（锁屏是长按 10 秒进家长模式）。
+ *   进退家长模式都是长按返回 5 秒；短按返回是数字“返”。
  */
 public class LockActivity extends Activity {
 
@@ -67,8 +67,9 @@ public class LockActivity extends Activity {
     private static final String[] SYMBOL_TEXT = {"返", "菜", "↑", "↓", "←", "→"};
     private static final String SYMBOL_CHARS = "123456";
 
-    private static final long LONG_PRESS_LOCK_MS = 10000L;   // 锁屏：长按返回 10 秒进家长模式
-    private static final long LONG_PRESS_PARENT_MS = 3000L;  // 家长模式：长按返回 3 秒退出
+    private static final long LONG_PRESS_LOCK_MS = 5000L;    // 锁屏：长按返回 5 秒进家长模式
+    private static final long LONG_PRESS_PARENT_MS = 5000L;  // 家长模式：长按返回 5 秒退出
+    private static final long SHORT_PRESS_MAX_MS = 900L;     // 短按上限，超过就不当“返”输入，避免长按半途被吃成数字
 
     private Prefs prefs;
     private float density;
@@ -406,7 +407,7 @@ public class LockActivity extends Activity {
         tvHint.setTextColor(Color.parseColor("#5A6B8C"));
         tvHint.setGravity(Gravity.CENTER);
         tvHint.setPadding(0, dp(6), 0, dp(2));
-        tvHint.setText("输入：↑ ↓ ← → ／ 返回 ／ 菜单　·　中间确认键 = 清空　·　输满 4 位自动验证　·　长按「返回」10 秒进家长模式");
+        tvHint.setText("输入：↑ ↓ ← → ／ 返回 ／ 菜单　·　中间确认键 = 清空　·　输满 4 位自动验证　·　长按「返回」5 秒进家长模式　·　错 5 次锁 5 分钟");
         column.addView(tvHint, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -492,9 +493,9 @@ public class LockActivity extends Activity {
         }
 
         parFoot = new TextView(this);
-        parFoot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.5f);
+        parFoot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
         parFoot.setTextColor(Color.parseColor(C_DIM));
-        parFoot.setText("↑/↓ 选择 · 中间确认键 确定 · 返回 退出");
+        parFoot.setText("长按「返回」5 秒 = 退出家长模式");
         LinearLayout.LayoutParams pfLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pfLp.topMargin = dp(8);
@@ -573,11 +574,21 @@ public class LockActivity extends Activity {
         boolean typing = isTypingMode(m);
         parSlotRow.setVisibility(typing ? View.VISIBLE : View.GONE);
         parMenu.setVisibility(m == MODE_PARENT_MENU ? View.VISIBLE : View.GONE);
-        parFoot.setVisibility(m == MODE_PARENT_MENU ? View.VISIBLE : View.GONE);
+        parFoot.setVisibility(View.VISIBLE);
+        if (m == MODE_PARENT_MENU) parFoot.setText("↑/↓ 选择 · 中间确认键 确定 · 短按返回 退出");
+        else parFoot.setText("长按「返回」5 秒 = 退出家长模式　·　中间确认键 = 清空");
 
         if (m == MODE_PARENT_LOGIN) {
-            parTitle.setText("家长模式");
-            parSub.setText("请输入 6 位家长密码");
+            long blk = prefs.parentBlockUntil();
+            if (blk > TimeSync.now()) {
+                parTitle.setText("家长模式");
+                parSub.setText("家长密码已暂时锁定，请等 " + ((blk - TimeSync.now()) / 1000L) + " 秒");
+                parSub.setTextColor(Color.parseColor("#FF9AA8"));
+            } else {
+                parTitle.setText("家长模式");
+                parSub.setText("请输入 6 位家长密码（错 5 次锁 5 分钟）");
+                parSub.setTextColor(Color.parseColor(C_SUB));
+            }
         } else if (m == MODE_PARENT_MENU) {
             parTitle.setText("家长模式");
             parSub.setText("请选择要做的操作");
@@ -801,6 +812,8 @@ public class LockActivity extends Activity {
                 if (mode == MODE_LOCK) {
                     renderStatus();
                     renderClearButton();
+                } else if (mode == MODE_PARENT_LOGIN) {
+                    renderParentLock();
                 }
                 if (sec % 60 == 0) nextContent();          // 一分钟换一首
                 if (sec % 600 == 0) refreshWeather(false); // 十分钟刷一次天气
@@ -882,7 +895,13 @@ public class LockActivity extends Activity {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             cancelLongPress();
             long held = System.currentTimeMillis() - backDownAt;
-            if (!longPressFired && held > 0 && held < 1200 && !isParentMenu()) {
+            long need = (mode == MODE_LOCK) ? LONG_PRESS_LOCK_MS : LONG_PRESS_PARENT_MS;
+            if (!longPressFired && held >= need && !isParentMenu()) {
+                // 有的遥控器长按不上报 repeat，松手时按总时长兜底判定一次
+                longPressFired = true;
+                if (mode == MODE_LOCK) enterParentLogin();
+                else exitParent();
+            } else if (!longPressFired && held > 0 && held < SHORT_PRESS_MAX_MS && !isParentMenu()) {
                 addDigit(1);   // 短按返回 = 输入数字“返”（锁屏和家长模式一致）
             }
             longPressFired = false;
@@ -960,6 +979,10 @@ public class LockActivity extends Activity {
         }
 
         if (!typingMode()) return;
+        if (mode == MODE_PARENT_LOGIN && prefs.parentBlockUntil() > TimeSync.now()) {
+            renderParentLock();
+            return;
+        }
         int len = needLen();
         if (input.length() >= len) return;
         input.append(sym);
@@ -976,6 +999,7 @@ public class LockActivity extends Activity {
         String value = input.toString();
         if (mode == MODE_PARENT_LOGIN) {
             if (value.equals(prefs.parentPwd())) {
+                prefs.clearParentFails();
                 input.setLength(0);
                 menuIndex = 0;
                 showParentPanel(MODE_PARENT_MENU);
@@ -983,8 +1007,14 @@ public class LockActivity extends Activity {
                 input.setLength(0);
                 renderParentSlots();
                 renderParentClear();
-                parMsg.setTextColor(Color.parseColor("#FF8E8E"));
-                parMsg.setText("家长密码不对，请重试");
+                if (prefs.registerParentFail(TimeSync.now())) {
+                    parMsg.setTextColor(Color.parseColor("#FF8E8E"));
+                    parMsg.setText("家长密码错 5 次，要等 5 分钟才能再试");
+                    renderParentLock();
+                } else {
+                    parMsg.setTextColor(Color.parseColor("#FF8E8E"));
+                    parMsg.setText("家长密码不对，还可以再试 " + (5 - prefs.parentFailCount()) + " 次（5 分钟内）");
+                }
             }
             return;
         }
@@ -1032,8 +1062,21 @@ public class LockActivity extends Activity {
         }
     }
 
-    private void clearInput() {
-        verifying = false;
+    /** 家长密码被封禁时刷新提示（每秒调一次，用来倒数） */
+    private void renderParentLock() {
+        if (mode != MODE_PARENT_LOGIN) return;
+        long now = TimeSync.now();
+        long blk = prefs.parentBlockUntil();
+        if (blk <= now) {
+            parSub.setTextColor(Color.parseColor(C_SUB));
+            parSub.setText("请输入 6 位家长密码（错 5 次锁 5 分钟）");
+            return;
+        }
+        parSub.setTextColor(Color.parseColor("#FF9AA8"));
+        parSub.setText("家长密码已暂时锁定，请等 " + ((blk - now) / 1000L) + " 秒");
+    }
+
+    private void clearInput() {        verifying = false;
         input.setLength(0);
         if (mode == MODE_LOCK) {
             renderSlots();
