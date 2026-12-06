@@ -50,6 +50,7 @@ public class DecorView extends View {
         }
         paint.setAlpha(255);
 
+        // 月亮 + 光晕
         // 白天太阳 / 夜里月亮
         float cx = w * 0.53f, cy = h * 0.050f, r = h * 0.031f;
         int hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
