@@ -1091,7 +1091,7 @@ public class LockActivity extends Activity {
 
     private void selectMenu() {
         if (menuIndex == 0) showParentPanel(MODE_SET_CHILD_1);
-        else if (menuIndex == 1) showPanel(MODE_SET_PARENT_1);
+        else if (menuIndex == 1) showParentPanel(MODE_SET_PARENT_1);
         else exitParent();
     }
 
