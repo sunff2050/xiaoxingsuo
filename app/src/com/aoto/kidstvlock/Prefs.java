@@ -149,6 +149,10 @@ public class Prefs {
         return false;
     }
 
+    // ---- 输入密码时是否显示密码（默认不显示；家长可在家长菜单第 ③ 项开关） ----
+    public boolean showPwd() { return sp.getBoolean("show_pwd", false); }
+    public void setShowPwd(boolean v) { sp.edit().putBoolean("show_pwd", v).apply(); }
+
     // ---- 天气缓存 ----
     public String weatherText() { return sp.getString("weather_text", ""); }
     public long weatherTs() { return sp.getLong("weather_ts", 0L); }
