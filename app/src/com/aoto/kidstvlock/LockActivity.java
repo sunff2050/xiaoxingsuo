@@ -13,6 +13,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -33,7 +34,7 @@ import java.util.Locale;
 import java.util.Random;
 
 /**
- * 小星锁 v0.7（深蓝夜间版）
+ * 小星锁 v0.6（深蓝夜间版）
  *
  * 布局：顶部一行 = 大时分秒 + 星期/阳历/农历 + 放大的天气卡
  *       中间诗词卡（题目·作者居中在上，诗句居中在下）
@@ -42,7 +43,8 @@ import java.util.Random;
  *
  * 输入逻辑（所有地方完全一致）：
  *   ↑ ↓ ← → / 返回 / 菜单 六个键输入；中间确认键 = 清空；输满位数自动进入下一步/自动验证。
- *   进退家长模式都是长按返回 5 秒；短按返回是数字“返”。
+ *   家长模式里短按返回是数字“返”，长按返回 5 秒退出家长模式（锁屏是长按返回 5 秒进家长模式）。
+ *   密码槽默认只显示星；家长菜单第 ③ 项可开“输入时显示密码”（按下显示真实符号 0.5 秒后变星，按下一位时上一位立刻变星）。
  */
 public class LockActivity extends Activity {
 
@@ -70,6 +72,8 @@ public class LockActivity extends Activity {
     private static final long LONG_PRESS_LOCK_MS = 5000L;    // 锁屏：长按返回 5 秒进家长模式
     private static final long LONG_PRESS_PARENT_MS = 5000L;  // 家长模式：长按返回 5 秒退出
     private static final long SHORT_PRESS_MAX_MS = 900L;     // 短按上限，超过就不当“返”输入，避免长按半途被吃成数字
+    private static final long SHOW_PWD_MS = 500L;            // 开启“显示密码”时，刚按下的那一位显示真实符号 0.5 秒再变星；按下一位时立刻变星
+    private static final String MASK_CHAR = "★";              // 已输入位的遮挡符号
 
     private Prefs prefs;
     private float density;
@@ -88,9 +92,12 @@ public class LockActivity extends Activity {
     private TextView parTitle, parSub, parMsg, parClear, parFoot;
     private LinearLayout parSlotRow, parMenu;
     private TextView[] parSlots = new TextView[6];
-    private TextView[] parMenuItems = new TextView[3];
+    private TextView[] parMenuItems = new TextView[4];
 
     private final StringBuilder input = new StringBuilder();
+    /** 每位密码的输入时刻（uptimeMillis），用来决定最后一位是否还在“显示 0.5 秒”的窗口内 */
+    private final long[] inputAt = new long[Prefs.PARENT_LEN];
+    private Runnable maskRunnable;
     private int mode = MODE_LOCK;
     private int menuIndex = 0;
     private String pendingChild, pendingParent;
@@ -477,7 +484,7 @@ public class LockActivity extends Activity {
         pmlLp.topMargin = dp(8);
         parentPanel.addView(parMenu, pmlLp);
 
-        String[] items = {"① 修改孩子密码（4 位）", "② 修改家长密码（6 位）", "③ 退出家长模式"};
+        String[] items = {"① 修改孩子密码（4 位）", "② 修改家长密码（6 位）", "③ 输入密码时显示密码", "④ 退出家长模式"};
         for (int i = 0; i < items.length; i++) {
             TextView item = new TextView(this);
             item.setText(items[i]);
@@ -613,13 +620,47 @@ public class LockActivity extends Activity {
     private void renderSlots() {
         for (int i = 0; i < slots.length; i++) {
             boolean filled = i < input.length();
-            String symbol = filled ? SYMBOL_TEXT[SYMBOL_CHARS.indexOf(input.charAt(i))] : "·";
-            slots[i].setText(symbol);
+            slots[i].setText(slotText(i));
             slots[i].setTextColor(Color.parseColor(filled ? "#CFE2FF" : "#4A5B7C"));
             slots[i].setBackground(filled
                     ? roundBg("#2E5090", 20, 0.95f, "#5C8CD8", 1)
                     : roundBg("#14223A", 20, 0.82f, "#22334F", 1));
         }
+    }
+
+    /**
+     * 密码槽显示什么：
+     *   空位 → “·”；已输入位 → 默认星号；
+     *   仅当家长开了“输入密码时显示密码”，且这一位是最后按下的、且按下还不到 0.5 秒，才显示真实符号。
+     *   再按下一个键时，上一位立刻变星（任何时刻最多只有一位是明码）。
+     */
+    private String slotText(int i) {
+        if (i >= input.length()) return "·";
+        if (prefs.showPwd() && i == input.length() - 1
+                && SystemClock.uptimeMillis() - inputAt[i] < SHOW_PWD_MS) {
+            int idx = SYMBOL_CHARS.indexOf(input.charAt(i));
+            if (idx >= 0) return SYMBOL_TEXT[idx];
+        }
+        return MASK_CHAR;
+    }
+
+    /** 只有最后按下的那一位会露出来，满 0.5 秒后重画一次把它翻成星 */
+    private void scheduleMaskRefresh() {
+        if (maskRunnable != null) handler.removeCallbacks(maskRunnable);
+        maskRunnable = null;
+        if (!prefs.showPwd() || input.length() == 0) return;
+        long now = SystemClock.uptimeMillis();
+        long exp = inputAt[input.length() - 1] + SHOW_PWD_MS;
+        if (exp <= now) return;
+        long delay = exp - now + 20L;
+        maskRunnable = new Runnable() {
+            public void run() {
+                maskRunnable = null;
+                if (mode == MODE_LOCK) renderSlots();
+                else if (typingMode()) renderParentSlots();
+            }
+        };
+        handler.postDelayed(maskRunnable, delay);
     }
 
     /** 家长区按当前位数只显示 4 个或 6 个槽（不再出现“改 4 位却给 6 个框”） */
@@ -632,8 +673,7 @@ public class LockActivity extends Activity {
             }
             parSlots[i].setVisibility(View.VISIBLE);
             boolean filled = i < input.length();
-            String symbol = filled ? SYMBOL_TEXT[SYMBOL_CHARS.indexOf(input.charAt(i))] : "·";
-            parSlots[i].setText(symbol);
+            parSlots[i].setText(slotText(i));
             parSlots[i].setTextColor(Color.parseColor(filled ? "#CFE2FF" : "#4A5B7C"));
             parSlots[i].setBackground(filled
                     ? roundBg("#2E5090", 20, 0.95f, "#5C8CD8", 1)
@@ -662,6 +702,10 @@ public class LockActivity extends Activity {
             parMenuItems[i].setBackground(roundBg(sel ? "#2E6BE6" : "#1B2C4C", 8, 1f,
                     sel ? "#5C8CD8" : "#283D60", 1));
             parMenuItems[i].setTextColor(Color.parseColor(sel ? "#FFFFFF" : C_TEXT));
+        }
+        // 第 ③ 项带当前开关状态
+        if (parMenuItems[2] != null) {
+            parMenuItems[2].setText("③ 输入密码时显示密码：" + (prefs.showPwd() ? "开" : "关"));
         }
     }
 
@@ -965,8 +1009,10 @@ public class LockActivity extends Activity {
             if (prefs.blockUntil() > TimeSync.now()) { renderStatus(); return; }
             if (verifying || input.length() >= Prefs.CHILD_LEN) return;
             input.append(sym);
+            inputAt[input.length() - 1] = SystemClock.uptimeMillis();
             renderSlots();
             renderClearButton();
+            scheduleMaskRefresh();
             if (input.length() == Prefs.CHILD_LEN) {
                 verifying = true;
                 handler.postDelayed(new Runnable() {
@@ -986,8 +1032,10 @@ public class LockActivity extends Activity {
         int len = needLen();
         if (input.length() >= len) return;
         input.append(sym);
+        inputAt[input.length() - 1] = SystemClock.uptimeMillis();
         renderParentSlots();
         renderParentClear();
+        scheduleMaskRefresh();
         if (input.length() == len) {
             handler.postDelayed(new Runnable() {
                 public void run() { onParentInputFull(); }
@@ -1135,7 +1183,19 @@ public class LockActivity extends Activity {
     private void selectMenu() {
         if (menuIndex == 0) showParentPanel(MODE_SET_CHILD_1);
         else if (menuIndex == 1) showParentPanel(MODE_SET_PARENT_1);
+        else if (menuIndex == 2) toggleShowPwd();
         else exitParent();
+    }
+
+    /** 家长菜单第 ③ 项：切换“输入密码时显示密码”，立即生效并保存 */
+    private void toggleShowPwd() {
+        boolean on = !prefs.showPwd();
+        prefs.setShowPwd(on);
+        renderMenu();
+        parMsg.setTextColor(Color.parseColor("#7FE0B0"));
+        parMsg.setText(on
+                ? "已开启：输入时显示 0.5 秒，再变成「" + MASK_CHAR + "」"
+                : "已关闭：输入密码时直接显示「" + MASK_CHAR + "」");
     }
 
     // ----------------------------------------------------------- 解锁后去原桌面
@@ -1242,6 +1302,7 @@ public class LockActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         if (tickRunnable != null) handler.removeCallbacks(tickRunnable);
+        if (maskRunnable != null) handler.removeCallbacks(maskRunnable);
         cancelLongPress();
     }
 }
